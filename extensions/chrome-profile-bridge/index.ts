@@ -59,6 +59,10 @@ const PI_CHROME_GLOBAL_KEY = "__piChromeProfileBridgeLoaded__";
 // reload) so a /reload — which tears down and re-evaluates the module — does not silently drop
 // an active /chrome authorize grant.
 const PI_CHROME_AUTH_KEY = "__piChromeProfileBridgeAuth__";
+// Set once this session sends Chrome a command, so a session that never used Chrome does not
+// contact the bridge on shutdown. On globalThis for the same reason as the auth grant: the
+// automation window outlives a /reload, so the need to clean it up must too.
+const PI_CHROME_USED_KEY = "__piChromeProfileBridgeUsed__";
 const DEFAULT_HOST = process.env.PI_CHROME_BRIDGE_HOST ?? "127.0.0.1";
 const DEFAULT_PORT = Number(process.env.PI_CHROME_BRIDGE_PORT ?? "17318");
 const DEFAULT_TIMEOUT_MS = 30_000;
@@ -671,6 +675,7 @@ export default function (pi: ExtensionAPI): void {
 	const globalState = globalThis as typeof globalThis & {
 		[PI_CHROME_GLOBAL_KEY]?: { version: string; root: string; token?: symbol };
 		[PI_CHROME_AUTH_KEY]?: { until: number | "indefinite" };
+		[PI_CHROME_USED_KEY]?: boolean;
 	};
 	const alreadyLoaded = globalState[PI_CHROME_GLOBAL_KEY];
 	if (alreadyLoaded?.token || (alreadyLoaded && alreadyLoaded.root !== currentRoot)) {
@@ -764,6 +769,8 @@ export default function (pi: ExtensionAPI): void {
 	// ever closes targets this session created itself (never user tabs/windows, never another
 	// session's target). Errors (bridge down, target already closed) are intentionally swallowed.
 	const cleanupAutomationTargetBestEffort = (): void => {
+		if (!globalState[PI_CHROME_USED_KEY]) return; // Never used Chrome: there is nothing to close.
+		delete globalState[PI_CHROME_USED_KEY];
 		const sessionKey = sessionKeyFor(sessionCtx);
 		void bridge.send("automation.cleanup", sessionKey !== undefined ? { sessionKey } : {}, 3_000).catch(() => undefined);
 	};
@@ -871,6 +878,7 @@ export default function (pi: ExtensionAPI): void {
 
 	const authorizedBridgeSend = (action: string, params: Record<string, unknown>, timeoutMs = DEFAULT_TIMEOUT_MS, signal?: AbortSignal): Promise<unknown> => {
 		requireChromeControlAuthorized();
+		globalState[PI_CHROME_USED_KEY] = true;
 		// Scope the service worker's dedicated automation tab/window to this session. Forwarded on
 		// every action so tab resolution, navigation, and cleanup all agree on which target is ours.
 		const sessionKey = sessionKeyFor(sessionCtx);
